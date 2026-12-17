@@ -1,7 +1,0 @@
-AMM Finder v1.23 — "Alt dal" listesi
-Değişen dosyalar: index.html, sw.js (GitHub'daki eskilerin üstüne yükleyin; veri dosyalarına dokunmayın).
-Akış: 1) Kuyruk kodu  2) AMM chapter  3) Alt bölüm (25-22)  4) Alt dal (25-22-00, 25-22-41, 25-22-44)  5) Anahtar kelime
-- Alt dal listesi, alt bölüm seçilince dolar; uçağın FSN/MSN ve motor filtresine göre hazırlanır.
-- Alt bölüm veya alt dal seçili olsun olmasın anahtar kelime kutusu aktiftir.
-- Alt dal adları (örn. "SEAT - CABIN ATTENDANT, WALL MOUNTED") şimdilik gösterilmez, sadece kod görünür;
-  adlar tarama dosyasına eklenirse (meta.subjects) otomatik gösterilir.
