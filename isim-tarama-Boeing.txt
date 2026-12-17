@@ -1,0 +1,90 @@
+// ===== BOEING (Toolbox) AMM İSİM TARAMA KODU — sadece bölüm ve alt dal ADLARINI toplar =====
+// Kullanım: toolbox.boeing.com'da AMM'i açın (örn. D633A101-THY-AMM), F12 > Console'a bu kodu yapıştırıp Enter'a basın.
+// Bittiğinde "isimler_<TİP>.json" iner (B737NG / B737MAX / B777). Dosyayı AMM Finder klasörüne (GitHub'a) yükleyin.
+// Yalnızca sizin oturumunuzda, okuma isteğiyle (içindekiler ağacı) çalışır; görev indirmez.
+(async () => {
+  const CONCURRENCY = 6;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const O = location.origin;
+  const href = decodeURIComponent(location.href);
+  const nbr = (/productNumber=([^;&\/]+)/.exec(href) || [])[1];
+  const issue = (/issueDate=([^;&\/]+)/.exec(href) || [])[1];
+  if (!nbr || !issue) return console.error('Toolbox doküman sayfasında değilsiniz (adreste productNumber/issueDate yok).');
+  const xsrf = () => { const m = document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; };
+  const hdr = () => { const h = {'Content-Type': 'application/json', Accept: 'application/json'}; const x = xsrf(); if (x) h['X-XSRF-TOKEN'] = x; return h; };
+  let rv = null;
+  try {
+    const r = await fetch(`${O}/product/productRevision/getPIRevisionByProductNbrAndIssueDateAndProductFormatLabelAndPIRevisionState?productNbr=${encodeURIComponent(nbr)}&issueDate=${encodeURIComponent(issue)}&productFormatLabel=XML&piRevisionState=PUBLISHED`, {credentials: 'include', headers: {Accept: 'application/json'}});
+    if (r.ok) rv = await r.json();
+  } catch (e) {}
+  const treeUrl = performance.getEntriesByType('resource').map(x => x.name).find(n => /getTocTreeFromDuIdPiId/.test(n));
+  const PI = (rv && rv.productInstanceId) || ((treeUrl || '').match(/productInstanceId=([\w-]+)/) || [])[1];
+  if (!PI) return console.error('Doküman kimliği bulunamadı. Sayfayı F5 ile yenileyip sol ağaç yüklenince tekrar deneyin.');
+  const TYPES = {D633A101: 'B737NG', D633AM101: 'B737MAX', D633W101: 'B777'};
+  const type = (TYPES[(nbr.split('-')[0] || '').toUpperCase()] || nbr.split('-')[0].toUpperCase()).replace(/[^A-Z0-9]/g, '');
+  console.log(`%c${type} · ${nbr} · PI ${PI}`, 'font-weight:bold');
+
+  const U = `${O}/product/tocService/getTocNodesForDisplay`;
+  const mk = p => ({orderBy: [{fieldName: 'TOC_TREE_INDEX', isAscending: true}], terms: '',
+    filterSetList: [
+      {filterFieldName: 'TOC_IS_ROOT_NODE', filterList: [{fieldName: 'TOC_IS_ROOT_NODE', filterValue: 0}]},
+      {filterFieldName: 'TOC_PRODUCT_INSTANCE_ID', filterList: [{fieldName: 'TOC_PRODUCT_INSTANCE_ID', filterValue: PI}]},
+      {filterFieldName: 'TOC_PARENT_TREE_INDEX', filterList: [{fieldName: 'TOC_PARENT_TREE_INDEX', filterValue: p}]}]});
+  let nReq = 0, nErr = 0;
+  const kids = async p => {
+    for (let k = 0; k < 4; k++) {
+      if (window.__stop) return null;
+      try {
+        nReq++;
+        const r = await fetch(U, {method: 'POST', credentials: 'include', headers: hdr(), body: JSON.stringify(mk(p))});
+        if (r.status === 429 || r.status >= 500 || !r.ok) throw new Error(r.status);
+        const j = await r.json();
+        return Array.isArray(j) ? j : (Object.values(j || {}).find(Array.isArray) || []);
+      } catch (e) { nErr++; await sleep(500 * (k + 1)); }
+    }
+    return null;
+  };
+  const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
+  const nameOf = (n, code) => {                              // "25-22-41 SEAT - ..." veya "25-22-41 - SEAT ..." → "SEAT - ..."
+    let t = clean(n.title || n.fullTitle || '');
+    if (t.toUpperCase().startsWith(code)) t = t.slice(code.length);
+    return t.replace(/^\s*[-–:]\s*/, '').trim();
+  };
+  const sections = {}, subjects = {}, samples = [];
+  const top = await kids('U');
+  if (!top || !top.length) return console.error('Kök düğümler alınamadı.');
+  const queue = top.filter(n => n.moduleType === 'chapter' && n.treeIndex).map(n => ({tx: n.treeIndex, depth: 0}));
+  console.log(`Chapter sayısı: ${queue.length}`);
+  let active = 0, lastLog = 0;
+  const process = async job => {
+    const a = await kids(job.tx); if (!a) return;
+    a.forEach(c => {
+      if (!c) return;
+      const lab = clean(c.displayLabel || c.locationKey || '');
+      const t3 = /^(\d{2}-\d{2}-\d{2})(?!-\d)/, t2 = /^(\d{2}-\d{2})(?![-\d])/;
+      const code = (t3.exec(lab) || t3.exec(clean(c.title)) || [])[1];
+      const sec = !code && (t2.exec(lab) || t2.exec(clean(c.title)) || [])[1];
+      if (samples.length < 6) samples.push([c.moduleType, lab, clean(c.title)]);
+      if (code && (c.moduleType === 'subject' || /^\d{2}-\d{2}-\d{2}$/.test(lab))) { subjects[code] = nameOf(c, code); return; }   // alt dal: kaydet, içine inme
+      if (sec && c.moduleType === 'section') sections[sec] = nameOf(c, sec);
+      if ((c.moduleType === 'chapter' || c.moduleType === 'section') && c.hasChildren && c.treeIndex && job.depth < 4) queue.push({tx: c.treeIndex, depth: job.depth + 1});
+    });
+  };
+  const worker = async () => {
+    while (!window.__stop) {
+      const job = queue.shift();
+      if (!job) { if (!active) return; await sleep(60); continue; }
+      active++; try { await process(job); } finally { active--; }
+      if (Date.now() - lastLog > 5000) { lastLog = Date.now(); console.log(`istek ${nReq} · kuyruk ${queue.length} · bölüm ${Object.keys(sections).length} · alt dal ${Object.keys(subjects).length}`); }
+    }
+  };
+  await Promise.all(Array.from({length: CONCURRENCY}, worker));
+  const ns = Object.keys(sections).length, nj = Object.keys(subjects).length;
+  console.log('Örnek düğümler [tür, etiket, başlık]:', JSON.stringify(samples));
+  if (!ns && !nj) return console.error('Hiç isim bulunamadı. Yukarıdaki "Örnek düğümler" satırının ekran görüntüsünü gönderin.');
+  const out = {meta: {type, doc: nbr, exported: new Date().toISOString(), sections: ns, subjects: nj}, sections, subjects};
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], {type: 'application/json'}));
+  a.download = `isimler_${type}.json`; a.click();
+  console.log(`%cBİTTİ: ${ns} bölüm adı, ${nj} alt dal adı, ${nReq} istek, ${nErr} hata → isimler_${type}.json`, 'font-weight:bold;color:green');
+})();

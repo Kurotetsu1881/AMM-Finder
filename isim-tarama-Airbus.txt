@@ -1,0 +1,77 @@
+// ===== AMM İSİM TARAMA KODU (Airbus: A320 / A330 / A350) — sadece bölüm ve alt dal ADLARINI toplar =====
+// Tam taramadan çok daha hızlıdır (görev indirmez, sadece içindekiler ağacının başlıklarını okur; birkaç dakika).
+// Kullanım: Airbus AMM sayfasında (herhangi bir sayfa açıkken) F12 > Console'a bu kodun tamamını yapıştırıp Enter'a basın.
+// Bittiğinde "isimler_<TİP>.json" iner (örn. isimler_A330.json). Dosyayı AMM Finder klasörüne (GitHub'a) yükleyin, başka bir şey gerekmez.
+(async () => {
+  const CONCURRENCY = 6;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const seg = location.pathname.split('/')[1];
+  const PREFIX = (location.pathname.match(/\/document\/([^\/]+)\//) || [])[1];
+  if (!PREFIX) return console.error('AMM sayfasında değilsiniz (adreste /document/<kod>/ yok).');
+  const BASE = `${location.origin}/${seg}/api/toc/${PREFIX}/getTocItems?id=`;
+  const wc = new URL(location.href).searchParams.get('wc') || '';
+  const acs = [...wc.matchAll(/actype:([A-Za-z0-9]+)/gi)].map(m => m[1].toUpperCase());
+  const autoType = acs.find(t => /^A3(18|19|20|21)$/.test(t)) ? 'A320' : (acs[0] || (/AMM - ([A-Z0-9]+)/i.exec(document.title) || [])[1] || 'UNKNOWN');
+  const type = autoType.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const isS1 = /S1KD/i.test(PREFIX);                       // A350: kök kimlik "<önek>_25___"
+  console.log(`%c${type} · önek ${PREFIX} · ${isS1 ? 'A350 (S1000D)' : 'SGML'} yapısı`, 'font-weight:bold');
+  console.log('Durdurmak için: window.__stop = true. Konsoldaki kırmızı 404 satırları normaldir.');
+
+  const clean = s => String(s || '').replace(/^\([A-Z]{2,4}\)\s*[-–]?\s*/, '').replace(/\s+/g, ' ').trim();
+  const RX3 = /^\s*(\d{2}-\d{2}-\d{2})\s*[-–:]?\s+(.+)$/, RX2 = /^\s*(\d{2}-\d{2})\s*[-–:]?\s+(.+)$/;
+  const sections = {}, subjects = {};
+  const samples = [];
+  let nReq = 0, nErr = 0;
+  const getJson = async id => {
+    for (let k = 0; k < 4; k++) {
+      if (window.__stop) return null;
+      try {
+        nReq++;
+        const r = await fetch(BASE + encodeURIComponent(id), {credentials: 'include'});
+        if (r.status === 404) return {notFound: true};
+        if (r.status === 429 || r.status >= 500) throw new Error(r.status);
+        if (!r.ok) throw new Error(r.status);
+        return await r.json();
+      } catch (e) { nErr++; await sleep(500 * (k + 1)); }
+    }
+    return null;
+  };
+
+  const base = Array.from({length: 95}, (_, i) => String(i + 5).padStart(2, '0'));
+  const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+  const roots = base.flatMap(c => (/^7\d$|^80$/.test(c) && !isS1 ? LETTERS.map(l => c + l) : [c]));
+  const queue = roots.map(c => ({id: isS1 ? `${PREFIX}_${c}___` : `${PREFIX}_EN${c}`, depth: 0, root: true, ch: c}));
+  let active = 0, lastLog = 0, found = 0;
+
+  const process = async job => {
+    let j = await getJson(job.id);
+    if (job.root && isS1 && j && j.notFound) j = await getJson(`${PREFIX}_${+job.ch}___`);   // "05___" yoksa "5___"
+    if (!j || j.notFound) return;
+    (j.childTocItems || []).forEach(c => {
+      const t = String((c && c.title) || '').replace(/^\s*\([A-Z]{2,4}\)\s*[-–]?\s*/, '');      // motor chapter'larında "(GE) - 79-21 ..." öneki
+      if (samples.length < 6) samples.push(t);
+      let m;
+      if ((m = RX3.exec(t))) { subjects[m[1]] = clean(m[2]); found++; return; }          // alt dal: kaydet, içine inme (görev indirme yok)
+      if ((m = RX2.exec(t))) sections[m[1]] = clean(m[2]);
+      if (c.id && job.depth < 4) queue.push({id: c.id, depth: job.depth + 1});
+    });
+  };
+  const worker = async () => {
+    while (!window.__stop) {
+      const job = queue.shift();
+      if (!job) { if (!active) return; await sleep(60); continue; }
+      active++; try { await process(job); } finally { active--; }
+      if (Date.now() - lastLog > 5000) { lastLog = Date.now(); console.log(`istek ${nReq} · kuyruk ${queue.length} · bölüm ${Object.keys(sections).length} · alt dal ${Object.keys(subjects).length}`); }
+    }
+  };
+  await Promise.all(Array.from({length: CONCURRENCY}, worker));
+
+  const ns = Object.keys(sections).length, nj = Object.keys(subjects).length;
+  console.log('Örnek başlıklar:', JSON.stringify(samples));
+  if (!ns && !nj) return console.error('Hiç isim bulunamadı. Yukarıdaki "Örnek başlıklar" satırının ekran görüntüsünü gönderin.');
+  const out = {meta: {type, prefix: PREFIX, exported: new Date().toISOString(), sections: ns, subjects: nj}, sections, subjects};
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], {type: 'application/json'}));
+  a.download = `isimler_${type}.json`; a.click();
+  console.log(`%cBİTTİ: ${ns} bölüm adı, ${nj} alt dal adı, ${nReq} istek, ${nErr} hata → isimler_${type}.json`, 'font-weight:bold;color:green');
+})();
